@@ -51,6 +51,20 @@ pub fn remove_build_dir() {
     fs::remove_dir_all(&build_dir).ok();
 }
 
+fn copy_or_panic(from: &std::path::Path, to: &std::path::Path, step: &str) {
+    println!("[xtask] {step}: {:?} -> {:?}", from, to);
+    if let Err(err) = fs::copy(from, to) {
+        panic!("[xtask] Failed during '{step}' copying {:?} to {:?}: {err}", from, to);
+    }
+}
+
+fn create_dir_or_panic(dir: &std::path::Path, step: &str) {
+    println!("[xtask] {step}: creating dir {:?}", dir);
+    if let Err(err) = fs::create_dir_all(dir) {
+        panic!("[xtask] Failed during '{step}' creating dir {:?}: {err}", dir);
+    }
+}
+
 pub fn build_server(
     is_release: bool,
     fetch_crates: bool,
@@ -99,6 +113,7 @@ pub fn build_server(
 
     let target_dir = afs::target_dir();
     let artifacts_dir = target_dir.join(build_type);
+    let profile_dir = afs::workspace_dir().join("target").join(build_type);
 
     if fetch_crates {
         command::run("cargo update").unwrap();
@@ -113,8 +128,14 @@ pub fn build_server(
     if let Some(session) = previous_session {
         fs::write(afs::server_build_dir().join("session.json"), session).ok();
     }
-    fs::create_dir_all(&layout.openvr_driver_lib().parent().unwrap()).unwrap();
-    fs::create_dir_all(&layout.launcher_exe().parent().unwrap()).unwrap();
+    create_dir_or_panic(
+        layout.openvr_driver_lib().parent().unwrap(),
+        "driver parent dir",
+    );
+    create_dir_or_panic(
+        layout.launcher_exe().parent().unwrap(),
+        "launcher parent dir",
+    );
 
     if bundle_ffmpeg {
         let nvenc_flag = !no_nvidia;
@@ -182,11 +203,12 @@ pub fn build_server(
         ),
     )
     .unwrap();
-    fs::copy(
-        artifacts_dir.join(afs::dynlib_fname("alvr_server")),
-        layout.openvr_driver_lib(),
-    )
-    .unwrap();
+
+    copy_or_panic(
+      &profile_dir.join(afs::dynlib_fname("alvr_server")),
+      &layout.openvr_driver_lib(),
+      "copy alvr_server dynlib",
+    );
 
     command::run_in(
         &afs::workspace_dir().join("alvr/launcher"),
@@ -196,26 +218,31 @@ pub fn build_server(
         ),
     )
     .unwrap();
-    fs::copy(
-        artifacts_dir.join(afs::exec_fname("alvr_launcher")),
-        layout.launcher_exe(),
-    )
-    .unwrap();
 
-    fs::copy(
-        afs::workspace_dir().join("alvr/xtask/resources/driver.vrdrivermanifest"),
-        layout.openvr_driver_manifest(),
-    )
-    .unwrap();
+    copy_or_panic(
+        &profile_dir.join(afs::exec_fname("alvr_launcher")),
+        &layout.launcher_exe(),
+        "copy alvr_launcher exe",
+    );
+
+    copy_or_panic(
+        &afs::workspace_dir().join("alvr/xtask/resources/driver.vrdrivermanifest"),
+        &layout.openvr_driver_manifest(),
+        "copy driver manifest",
+    );
 
     if cfg!(windows) {
-        let dir_content = dirx::get_dir_content("alvr/server/cpp/bin/windows").unwrap();
+        let cpp_bin_dir = "alvr/server/cpp/bin/windows";
+        println!("[xtask] reading windows cpp bins from: {cpp_bin_dir}");
+        let dir_content = dirx::get_dir_content(cpp_bin_dir)
+            .unwrap_or_else(|e| panic!("[xtask] Failed reading {cpp_bin_dir}: {e}"));
+        println!("[xtask] copying {} windows cpp files to {:?}", dir_content.files.len(), layout.openvr_driver_lib().parent().unwrap());
         fsx::copy_items(
             &dir_content.files,
             layout.openvr_driver_lib().parent().unwrap(),
             &dirx::CopyOptions::new(),
         )
-        .unwrap();
+        .unwrap_or_else(|e| panic!("[xtask] Failed copying windows cpp files: {e}"));
     }
 
     // let dir_content =
